@@ -17,6 +17,11 @@
   ['keuKode', 'keuPin', 'keuPinGagal'].forEach(k => simpan(k, null));
 
   let tanda = null;            // tanda masuk yang dipakai sekarang
+  // Data awal yang ikut terkirim saat login (hutang, keuangan, wifi, tabungan): permintaan pertama tiap jenis
+  // langsung dijawab dari sini tanpa menghubungi server lagi
+  let awal = null;
+  const terpakai = {};
+  const simpanAwal = a => { if (a && !sudahBuka) awal = a; };
   let bukaResolve, terbuka = new Promise(r => { bukaResolve = r; });
   let sudahBuka = false;
 
@@ -32,7 +37,7 @@
   async function kirim(isi) {
     if (DEMO) {
       await new Promise(r => setTimeout(r, 300));
-      if (isi.fn === 'masukPin') return { ok: true, data: { tanda: 'demo-sesi', jam: 12 } };
+      if (isi.fn === 'masukPin') return { ok: true, data: { tanda: 'demo-sesi', jam: 12, awal: isi.awal ? { getData: MOCK.getData(), getKeuangan: MOCK.getKeuangan(), getWifi: MOCK.getWifi(), getTabungan: MOCK.getTabungan() } : undefined } }; // eslint-disable-line no-undef
       if (isi.fn === 'tandaPerangkat') return { ok: true, data: { tanda: 'demo-perangkat', hari: 30 } };
       if (isi.fn === 'cek') return { ok: true, data: { jenis: 'perangkat' } };
       return { ok: true, data: MOCK[isi.fn](...(isi.args || [])) }; // eslint-disable-line no-undef
@@ -106,8 +111,8 @@
       if (isi.length < 6) return;
       sibuk = true; kunciPad(true); pesan('Memeriksa…');
       try {
-        const d = await kirim({ fn: 'masukPin', pin: isi });
-        if (d.ok) { tanda = d.data.tanda; pesan(''); return setelahPin(); }
+        const d = await kirim({ fn: 'masukPin', pin: isi, awal: !sudahBuka });
+        if (d.ok) { tanda = d.data.tanda; simpanAwal(d.data.awal); pesan(''); return setelahPin(); }
         pesan(d.error || 'PIN tidak diterima.');
       } catch (err) { pesan(err.message); }
       isi = ''; titik(); sibuk = false; kunciPad(false);
@@ -154,8 +159,8 @@
       } });
     } catch (err) { return pesan(err && err.name === 'NotAllowedError' ? 'Sidik jari dibatalkan. Pakai PIN atau coba lagi.' : 'Sidik jari tidak bisa dipakai. Pakai PIN.'); }
     try {
-      const d = await kirim({ fn: 'cek', t });
-      if (d.ok) { tanda = t; return selesai(); }
+      const d = await kirim({ fn: 'cek', t, awal: !sudahBuka });
+      if (d.ok) { tanda = t; simpanAwal(d.data.awal); return selesai(); }
       // Tanda kedaluwarsa (30 hari) atau PIN sudah diganti: minta PIN sekali, sidik jari diaktifkan ulang otomatis
       simpan(K_TANDA, null); simpan(K_BIO, null); simpan(K_TOLAK_BIO, null);
       layarPin('Sidik jari perlu diperbarui. Masukkan PIN sekali.');
@@ -176,6 +181,13 @@
     demo: DEMO,
     async panggil(fn, args) {
       await terbuka;
+      // Ada input/perubahan: data awal tidak dipakai lagi supaya menu lain tidak menampilkan data lama
+      if (!/^get/.test(fn)) awal = null;
+      // Permintaan pertama (tanpa argumen) dijawab dari data awal yang sudah ikut terkirim saat login
+      if (awal && awal[fn] !== undefined && !terpakai[fn] && !(args && args.length)) {
+        terpakai[fn] = true;
+        return JSON.parse(JSON.stringify(awal[fn]));
+      }
       const d = await kirim({ fn, args: args || [], t: tanda });
       if (d.ok) return d.data;
       if (d.sesi) { tanda = null; layarPin('Sesi berakhir. Buka kunci lagi, lalu ulangi.'); }
