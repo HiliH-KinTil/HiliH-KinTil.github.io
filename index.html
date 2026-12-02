@@ -18,8 +18,8 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="ikon-192.png" type="image/png">
 <link rel="apple-touch-icon" href="ikon-192.png">
-<script src="config.js?v=1796142483670"></script>
-<script src="kunci.js?v=1796142483670"></script>
+<script src="config.js?v=1796210150661"></script>
+<script src="kunci.js?v=1796210150661"></script>
 <style>
   :root {
     --bg: #f5f6f8; --surface: #ffffff; --surface-2: #eef0f3;
@@ -1381,6 +1381,11 @@
   async function run(btn, fn, args, okMsg, apply = setData) {
     if (btn) btn.disabled = true;
     try {
+      // Di aplikasi HP: input aman di antrean HP dulu, langsung tampil, lalu dikirim ke sheet di latar belakang
+      if (window.APLIKASI && OPTIMIS[fn] && await APLIKASI.antre(fn, args, okMsg)) {
+        OPTIMIS[fn](...args);
+        return true;
+      }
       apply(await call(fn, ...args));
       toast(okMsg);
       return true;
@@ -2659,6 +2664,7 @@
     const dariWifi = t && String(t.sumber || '').indexOf('wifi|') === 0 ? '\n\nTransaksi ini dari menu Bisnis Wifi Sanur. Yang terhapus hanya transaksinya, catatan bayar di menu wifi tetap ada.'
       : t && String(t.sumber || '').indexOf('untung|') === 0 ? '\n\nTombol catat untungnya akan muncul lagi di bagian Untung cicilan teman.'
       : t && String(t.sumber || '').indexOf('tabung|') === 0 ? '\n\nTransaksi ini dari menu Tabungan. Isi target "' + String(t.sumber).slice(7) + '" ikut ' + (t.jenis === 'Keluar' ? 'berkurang' : 'bertambah') + ' ' + fmt(t.nominal) + '.' : '';
+    if (t && t.sementara) return toast('Transaksi ini masih disimpan, tunggu sebentar', true);
     if (t && confirm('Hapus ' + (t.jenis === 'Masuk' ? 'pemasukan' : 'pengeluaran') + ' ' + t.kategori + ' ' + fmt(t.nominal) + ' (' + t.tanggal + ')?' + dariWifi)) {
       await run(b, 'deleteTransaksi', [t.row, t.key], 'Transaksi dihapus', setKeu);
     }
@@ -2843,9 +2849,66 @@
     if (await run(e.submitter, 'transaksiTabungan', [d], (aksiTab === 'setor' ? 'Setor ' : 'Ambil ') + fmt(n) + ' tercatat', setTabKeu)) $('#dlgTabung').close();
   });
 
-  call('getData').then(d => { setData(d); if (halaman === 'keu') renderKeu(); if (halaman === 'tabung') renderTabung(); }).catch(e => {
+  // ---------- Tampilan langsung di aplikasi HP (hasil input terlihat sebelum sheet selesai ditulis) ----------
+  const tglInd = s => { const [y, m, d] = String(s || new Date().toLocaleDateString('sv-SE')).split('-'); return d + '/' + m + '/' + y; };
+  const barisBaru = () => Math.max(1, ...KEU.transaksi.map(t => t.row)) + 1;
+  const tambahSementara = t => { if (!KEU) return; const row = barisBaru(); KEU.transaksi.push({ diinput: '', sumber: '', catatan: '', akun: '', ...t, row, key: 'sementara' + row, sementara: true }); };
+  const ubahHutang = (row, fn) => { const l = DATA && loansByRow[row]; if (!l) return; fn(l); setData(DATA); };
+  const isiCicilan = (l, rp, ket) => { const i = l.cells.findIndex(c => typeof c !== 'number'); if (i >= 0) l.cells[i] = rp; if (String(ket || '').trim()) l.ket = String(ket).trim(); };
+  const OPTIMIS = {
+    payInstallment: (row, key, rp, ket) => ubahHutang(row, l => isiCicilan(l, Number(rp), ket)),
+    payMany: items => { items.forEach(it => { const l = DATA && loansByRow[it.row]; if (l) isiCicilan(l, Number(it.amount), it.ket); }); if (DATA) setData(DATA); },
+    undoInstallment: row => ubahHutang(row, l => {
+      let i = -1; l.cells.forEach((c, n) => { if (typeof c === 'number') i = n; });
+      if (i >= 0) l.cells[i] = isMee(l.cells[i + 1]) ? 'mee' : null;
+    }),
+    updateNote: (row, key, ket) => ubahHutang(row, l => { l.ket = String(ket || '').trim(); }),
+    setKabur: (row, key, kabur) => ubahHutang(row, l => { l.kabur = !!kabur; }),
+    setMulai: (row, key, v) => ubahHutang(row, l => { l.mulai = v; }),
+    addTransaksi: d => { if (!KEU) return; tambahSementara({ tanggal: tglInd(d.tanggal), jenis: d.jenis, kategori: d.kategori, nominal: Number(d.nominal), akun: d.akun, catatan: d.catatan }); setKeu(KEU); },
+    transaksiTabungan: d => {
+      if (!KEU) return;
+      const setor = d.aksi === 'setor';
+      tambahSementara({ tanggal: tglInd(d.tanggal), jenis: setor ? 'Keluar' : 'Masuk', kategori: setor ? KAT_TABUNG : KAT_AMBIL_TABUNG, nominal: Number(d.nominal), akun: d.akun, catatan: (setor ? 'Setor ke ' : 'Ambil dari ') + d.nama, sumber: 'tabung|' + d.nama });
+      setKeu(KEU);
+    },
+    wifiSimpan: (row, nama, b, nilai, opsi) => {
+      const p = WIFI && WIFI.pelanggan.find(x => x.row === row && x.nama === nama), i = p ? WIFI.months.indexOf(b) : -1;
+      if (i < 0) return;
+      const lama = p.cells[i], o = opsi || {}, sumber = 'wifi|' + nama + '|' + b;
+      p.cells[i] = nilai === '' ? null : nilai;
+      if (KEU) {
+        const t = KEU.transaksi.find(x => x.sumber === sumber);
+        if (typeof nilai !== 'number') KEU.transaksi = KEU.transaksi.filter(x => x !== t);
+        else if (t) { t.nominal = nilai; if (o.tanggal) t.tanggal = tglInd(o.tanggal); if (o.akun) t.akun = o.akun; }
+        else if (!wifiAngka(lama)) tambahSementara({ tanggal: tglInd(o.tanggal), jenis: 'Masuk', kategori: 'Bisnis Wifi', nominal: nilai, akun: o.akun || '', catatan: 'Wifi Sanur · ' + nama + ' · pemakaian ' + cap(BULAN[b % 12]) + ' ' + Math.floor(b / 12), sumber });
+      }
+      setWifi(WIFI);
+    },
+  };
+  function pakaiData(b) {
+    if (b.getTabungan) TAB = b.getTabungan;
+    if (b.getData) setData(b.getData);
+    if (b.getKeuangan) setKeu(b.getKeuangan);
+    if (b.getWifi) setWifi(b.getWifi);
+    if (halaman === 'keu') renderKeu();
+    if (halaman === 'tabung') renderTabung();
+  }
+  function mulaiAplikasi() {
+    APLIKASI.pasang({ terima: pakaiData });
+    setTimeout(() => {
+      const a = APLIKASI.awal();
+      if (a) pakaiData({ getKeuangan: KEU ? null : a.getKeuangan, getWifi: WIFI ? null : a.getWifi, getTabungan: TAB ? null : a.getTabungan });
+      // Input dari sebelumnya yang belum sampai ke sheet tetap ditampilkan
+      APLIKASI.tertunda().forEach(x => { if (OPTIMIS[x.fn]) OPTIMIS[x.fn](...x.args); });
+      APLIKASI.siap();
+    }, 0);
+  }
+
+  call('getData').then(d => { setData(d); if (halaman === 'keu') renderKeu(); if (halaman === 'tabung') renderTabung(); if (window.APLIKASI) mulaiAplikasi(); }).catch(e => {
     $('#list').innerHTML = '<div class="empty">Gagal memuat: ' + esc((e && e.message) || e) + '</div>';
     dataGagal = true;
+    if (window.APLIKASI) mulaiAplikasi();
     if (halaman === 'keu') { toast('Data hutang gagal dimuat, untung cicilan belum terhitung. Tekan Muat ulang.', true); renderKeu(); }
   });
   let halamanAwal = 'hutang';
